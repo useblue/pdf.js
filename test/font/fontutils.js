@@ -1,5 +1,4 @@
-/*
- * Copyright 2013 Mozilla Foundation
+/* Copyright 2013 Mozilla Foundation
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -14,28 +13,23 @@
  * limitations under the License.
  */
 
-import { bytesToString, stringToBytes } from "../../src/shared/util.js";
-
-function decodeFontData(base64) {
-  const str = atob(base64);
-  return stringToBytes(str);
+async function postFont(path, data) {
+  const response = await fetch(path, {
+    method: "POST",
+    body: data.toBase64(),
+  });
+  if (!response.ok) {
+    throw new Error((await response.text()) || response.statusText);
+  }
+  return response;
 }
 
-function encodeFontData(data) {
-  const str = bytesToString(data);
-  return btoa(str);
+async function checkSanitization(data) {
+  await postFont("/ots", data);
 }
 
 async function ttx(data) {
-  const response = await fetch("/ttx", {
-    method: "POST",
-    body: encodeFontData(data),
-  });
-
-  if (!response.ok) {
-    throw new Error(response.statusText);
-  }
-  return response.text();
+  return (await postFont("/ttx", data)).text();
 }
 
 function verifyTtxOutput(output) {
@@ -45,4 +39,4 @@ function verifyTtxOutput(output) {
   }
 }
 
-export { decodeFontData, encodeFontData, ttx, verifyTtxOutput };
+export { checkSanitization, ttx, verifyTtxOutput };

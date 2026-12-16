@@ -13,12 +13,14 @@
  * limitations under the License.
  */
 
+import { internalOpt } from "./internal_evt.js";
+
 /** @typedef {import("./event_utils").EventBus} EventBus */
 // eslint-disable-next-line max-len
 /** @typedef {import("./pdf_find_controller").PDFFindController} PDFFindController */
 
 /**
- * @typedef {Object} TextHighlighterOptions
+ * @typedef {object} TextHighlighterOptions
  * @property {PDFFindController} findController
  * @property {EventBus} eventBus - The application event bus.
  * @property {number} pageIndex - The page index.
@@ -29,7 +31,7 @@
  * either the text layer or XFA layer depending on the type of document.
  */
 class TextHighlighter {
-  #eventAbortController = null;
+  #eventAC = null;
 
   /**
    * @param {TextHighlighterOptions} options
@@ -45,11 +47,10 @@ class TextHighlighter {
   }
 
   /**
-   * Store two arrays that will map DOM nodes to text they should contain.
+   * Map DOM nodes to the strings used to calculate search offsets.
    * The arrays should be of equal length and the array element at each index
    * should correspond to the other. e.g.
    * `items[0] = "<span>Item 0</span>" and texts[0] = "Item 0";
-   *
    * @param {Array<Node>} divs
    * @param {Array<string>} texts
    */
@@ -71,17 +72,17 @@ class TextHighlighter {
     }
     this.enabled = true;
 
-    if (!this.#eventAbortController) {
-      this.#eventAbortController = new AbortController();
+    if (!this.#eventAC) {
+      this.#eventAC = new AbortController();
 
-      this.eventBus._on(
+      this.eventBus.on(
         "updatetextlayermatches",
         evt => {
           if (evt.pageIndex === this.pageIdx || evt.pageIndex === -1) {
             this._updateMatches();
           }
         },
-        { signal: this.#eventAbortController.signal }
+        { signal: this.#eventAC.signal, ...internalOpt }
       );
     }
     this._updateMatches();
@@ -93,8 +94,8 @@ class TextHighlighter {
     }
     this.enabled = false;
 
-    this.#eventAbortController?.abort();
-    this.#eventAbortController = null;
+    this.#eventAC?.abort();
+    this.#eventAC = null;
 
     this._updateMatches(/* reset = */ true);
   }
@@ -156,54 +157,40 @@ class TextHighlighter {
     if (matches.length === 0) {
       return;
     }
-    const { findController, pageIdx } = this;
-    const { textContentItemsStr, textDivs } = this;
+    const { findController, pageIdx, textDivs } = this;
 
     const isSelectedPage = pageIdx === findController.selected.pageIdx;
     const selectedMatchIdx = findController.selected.matchIdx;
     const highlightAll = findController.state.highlightAll;
-    let prevEnd = null;
-    const infinity = {
-      divIdx: -1,
-      offset: undefined,
-    };
-
-    function beginText(begin, className) {
-      const divIdx = begin.divIdx;
-      textDivs[divIdx].textContent = "";
-      return appendTextToDiv(divIdx, 0, begin.offset, className);
+    let div, text;
+    function beginText({ divIdx, offset }, className) {
+      div = textDivs[divIdx];
+      // The DOM text also includes any trailing line breaks.
+      text = div.textContent;
+      if (div.nodeType === Node.TEXT_NODE) {
+        // XFA text can be a bare text node.
+        const span = div.ownerDocument.createElement("span");
+        div.replaceWith(span);
+        div = textDivs[divIdx] = span;
+      } else {
+        div.textContent = "";
+      }
+      appendText(0, offset, className);
     }
 
-    function appendTextToDiv(divIdx, fromOffset, toOffset, className) {
-      let div = textDivs[divIdx];
-      if (div.nodeType === Node.TEXT_NODE) {
-        const span = document.createElement("span");
-        div.before(span);
-        span.append(div);
-        textDivs[divIdx] = span;
-        div = span;
-      }
-      const content = textContentItemsStr[divIdx].substring(
-        fromOffset,
-        toOffset
-      );
-      const node = document.createTextNode(content);
+    function appendText(fromOffset, toOffset, className) {
+      const content = text.substring(fromOffset, toOffset);
       if (className) {
-        const span = document.createElement("span");
+        const span = div.ownerDocument.createElement("span");
         span.className = `${className} appended`;
-        span.append(node);
+        span.textContent = content;
         div.append(span);
-
-        if (className.includes("selected")) {
-          const { left } = span.getClientRects()[0];
-          const parentLeft = div.getBoundingClientRect().left;
-          return left - parentLeft;
-        }
-        return 0;
+        return span;
       }
-
-      div.append(node);
-      return 0;
+      if (content) {
+        div.append(content);
+      }
+      return null;
     }
 
     let i0 = selectedMatchIdx,
@@ -216,6 +203,7 @@ class TextHighlighter {
       return;
     }
 
+    let prevEnd = null;
     let lastDivIdx = -1;
     let lastOffset = -1;
     for (let i = i0; i < i1; i++) {
@@ -233,32 +221,27 @@ class TextHighlighter {
       const end = match.end;
       const isSelected = isSelectedPage && i === selectedMatchIdx;
       const highlightSuffix = isSelected ? " selected" : "";
-      let selectedLeft = 0;
+      let selectedSpan = null;
 
-      // Match inside new div.
-      if (!prevEnd || begin.divIdx !== prevEnd.divIdx) {
-        // If there was a previous div, then add the text at the end.
-        if (prevEnd !== null) {
-          appendTextToDiv(prevEnd.divIdx, prevEnd.offset, infinity.offset);
-        }
-        // Clear the divs and set the content until the starting point.
-        beginText(begin);
+      if (prevEnd?.divIdx === begin.divIdx) {
+        appendText(prevEnd.offset, begin.offset);
       } else {
-        appendTextToDiv(prevEnd.divIdx, prevEnd.offset, begin.offset);
+        if (prevEnd) {
+          appendText(prevEnd.offset);
+        }
+        beginText(begin);
       }
 
       if (begin.divIdx === end.divIdx) {
-        selectedLeft = appendTextToDiv(
-          begin.divIdx,
+        selectedSpan = appendText(
           begin.offset,
           end.offset,
           "highlight" + highlightSuffix
         );
       } else {
-        selectedLeft = appendTextToDiv(
-          begin.divIdx,
+        selectedSpan = appendText(
           begin.offset,
-          infinity.offset,
+          text.length,
           "highlight begin" + highlightSuffix
         );
         for (let n0 = begin.divIdx + 1, n1 = end.divIdx; n0 < n1; n0++) {
@@ -271,8 +254,7 @@ class TextHighlighter {
       if (isSelected) {
         // Attempt to scroll the selected match into view.
         findController.scrollMatchIntoView({
-          element: textDivs[begin.divIdx],
-          selectedLeft,
+          element: selectedSpan,
           pageIndex: pageIdx,
           matchIndex: selectedMatchIdx,
         });
@@ -280,7 +262,7 @@ class TextHighlighter {
     }
 
     if (prevEnd) {
-      appendTextToDiv(prevEnd.divIdx, prevEnd.offset, infinity.offset);
+      appendText(prevEnd.offset);
     }
   }
 
@@ -288,8 +270,7 @@ class TextHighlighter {
     if (!this.enabled && !reset) {
       return;
     }
-    const { findController, matches, pageIdx } = this;
-    const { textContentItemsStr, textDivs } = this;
+    const { findController, matches, pageIdx, textDivs } = this;
     let clearedUntilDivIdx = -1;
 
     // Clear all current matches.
@@ -297,8 +278,10 @@ class TextHighlighter {
       const begin = Math.max(clearedUntilDivIdx, match.begin.divIdx);
       for (let n = begin, end = match.end.divIdx; n <= end; n++) {
         const div = textDivs[n];
-        div.textContent = textContentItemsStr[n];
-        div.className = "";
+        if (div.nodeType !== Node.TEXT_NODE) {
+          div.replaceChildren(div.textContent);
+          div.className = "";
+        }
       }
       clearedUntilDivIdx = match.end.divIdx + 1;
     }

@@ -13,7 +13,7 @@
  * limitations under the License.
  */
 
-import { fromBase64Util, toBase64Util, warn } from "../../../shared/util.js";
+import { noopFn, warn } from "../../../shared/util.js";
 import { ContourDrawOutline } from "./contour.js";
 import { InkDrawOutline } from "./inkdraw.js";
 import { Outline } from "./outline.js";
@@ -47,11 +47,7 @@ class SignatureExtractor {
       return j > 0 ? 0 : 4;
     }
 
-    if (i === 1) {
-      return j + 6;
-    }
-
-    return 2 - j;
+    return i === 1 ? j + 6 : 2 - j;
   }
 
   static #neighborIdToIndex = new Int32Array([
@@ -746,15 +742,13 @@ class SignatureExtractor {
 
     writer.close();
 
-    const buf = await new Response(cs.readable).arrayBuffer();
-    const bytes = new Uint8Array(buf);
-
-    return toBase64Util(bytes);
+    const bytes = await new Response(cs.readable).bytes();
+    return bytes.toBase64();
   }
 
   static async decompressSignature(signatureData) {
     try {
-      const bytes = fromBase64Util(signatureData);
+      const bytes = Uint8Array.fromBase64(signatureData);
       const { readable, writable } = new DecompressionStream("deflate-raw");
       const writer = writable.getWriter();
       await writer.ready;
@@ -767,7 +761,7 @@ class SignatureExtractor {
           await writer.ready;
           await writer.close();
         })
-        .catch(() => {});
+        .catch(noopFn);
 
       let data = null;
       let offset = 0;

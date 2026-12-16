@@ -55,17 +55,17 @@ describe("accessibility", () => {
 
           // Check the headings match up.
           const head1 = await page.$eval(
-            ".structTree [role='heading'][aria-level='1'] span",
+            ".structTree [role='heading'][aria-level='1'] [aria-owns]",
             el =>
               document.getElementById(el.getAttribute("aria-owns")).textContent
           );
-          expect(head1).withContext(`In ${browserName}`).toEqual("Heading 1");
+          expect(head1).withContext(`In ${browserName}`).toEqual("Heading 1\n");
           const head2 = await page.$eval(
-            ".structTree [role='heading'][aria-level='2'] span",
+            ".structTree [role='heading'][aria-level='2'] [aria-owns]",
             el =>
               document.getElementById(el.getAttribute("aria-owns")).textContent
           );
-          expect(head2).withContext(`In ${browserName}`).toEqual("Heading 2");
+          expect(head2).withContext(`In ${browserName}`).toEqual("Heading 2\n");
 
           // Check the order of the content.
           const texts = await page.$$eval(".structTree [aria-owns]", nodes =>
@@ -78,9 +78,9 @@ describe("accessibility", () => {
           expect(texts)
             .withContext(`In ${browserName}`)
             .toEqual([
-              "Heading 1",
-              "This paragraph 1.",
-              "Heading 2",
+              "Heading 1\n",
+              "This paragraph 1.\n",
+              "Heading 2\n",
               "This paragraph 2.",
             ]);
         })
@@ -138,7 +138,12 @@ describe("accessibility", () => {
 
           expect(spanContents)
             .withContext(`In ${browserName}`)
-            .toEqual(["Languages", "@intel.com", "Abstract", "Introduction"]);
+            .toEqual([
+              "Languages\n",
+              "{mohammad.r.haghighat}@intel.com\n",
+              "Abstract\n",
+              "Introduction\n",
+            ]);
         })
       );
     });
@@ -230,16 +235,12 @@ describe("accessibility", () => {
         pages.map(async ([browserName, page]) => {
           await page.waitForSelector(".structTree");
 
-          const isLinkedToStampAnnotation = await page.$eval(
-            ".structTree [role='figure']",
-            el =>
-              document
-                .getElementById(el.getAttribute("aria-owns"))
-                .classList.contains("stampAnnotation")
+          const owners = await page.$$eval(
+            `[aria-owns~="pdfjs_internal_id_20R"]`,
+            elements =>
+              elements.map(element => element.closest(".structTree") !== null)
           );
-          expect(isLinkedToStampAnnotation)
-            .withContext(`In ${browserName}`)
-            .toEqual(true);
+          expect(owners).withContext(`In ${browserName}`).toEqual([true]);
         })
       );
     });
@@ -249,7 +250,7 @@ describe("accessibility", () => {
     let pages;
 
     beforeEach(async () => {
-      pages = await loadAndWait("bug1708040.pdf", ".textLayer");
+      pages = await loadAndWait("bug1708040.pdf", ".structTree", 150);
     });
 
     afterEach(async () => {
@@ -272,35 +273,61 @@ describe("accessibility", () => {
 
           expect(spanId).withContext(`In ${browserName}`).not.toBeNull();
 
-          const ariaLabel = await page.evaluate(id => {
-            const img = document.querySelector(`#${id} > span[role="img"]`);
-            return img.getAttribute("aria-label");
-          }, spanId);
+          const { ariaLabel, bounds } = await page.$eval(
+            `#${spanId} > span[role="img"]`,
+            img => {
+              const rect = img.getBoundingClientRect();
+              const { canvas, viewport } =
+                window.PDFViewerApplication.pdfViewer.getPageView(0);
+              const { left, top, width, height } =
+                canvas.getBoundingClientRect();
+              // The displayed canvas dimensions are rounded.
+              const toPdfPoint = (x, y) =>
+                viewport.convertToPdfPoint(
+                  ((x - left) * viewport.width) / width,
+                  ((y - top) * viewport.height) / height
+                );
+              return {
+                ariaLabel: img.getAttribute("aria-label"),
+                bounds: [
+                  ...toPdfPoint(rect.left, rect.bottom),
+                  ...toPdfPoint(rect.right, rect.top),
+                ],
+              };
+            }
+          );
 
           expect(ariaLabel)
             .withContext(`In ${browserName}`)
             .toEqual("A logo of a fox and a globe");
+          const bbox = [72, 287.782, 456, 695.032];
+          for (const [i, edge] of bounds.entries()) {
+            expect(edge)
+              .withContext(`In ${browserName}`)
+              .toBeCloseTo(bbox[i], 1);
+          }
         })
       );
     });
   });
 
-  describe("No undefined id", () => {
+  describe("Unstructured marked content", () => {
     let pages;
 
     beforeEach(async () => {
-      pages = await loadAndWait("issue20102.pdf", ".textLayer");
+      pages = await loadAndWait("issue20102.pdf", ".textLayer .endOfContent");
     });
 
     afterEach(async () => {
       await closePages(pages);
     });
 
-    it("must check that span hasn't an 'undefined' id", async () => {
+    it("omits marked-content spans for unstructured text", async () => {
       await Promise.all(
         pages.map(async ([browserName, page]) => {
-          const id = await page.$eval("span.markedContent", span => span.id);
-          expect(id).withContext(`In ${browserName}`).toBe("");
+          expect(await page.$(".textLayer .markedContent"))
+            .withContext(`In ${browserName}`)
+            .toBeNull();
         })
       );
     });
@@ -310,7 +337,7 @@ describe("accessibility", () => {
     let pages;
 
     beforeEach(async () => {
-      pages = await loadAndWait("bug1937438_af_from_latex.pdf", ".textLayer");
+      pages = await loadAndWait("bug1937438_af_from_latex.pdf", ".structTree");
     });
 
     afterEach(async () => {
@@ -320,27 +347,22 @@ describe("accessibility", () => {
     it("must check that the MathML is correctly inserted", async () => {
       await Promise.all(
         pages.map(async ([browserName, page]) => {
-          const isSanitizerSupported = await page.evaluate(() => {
-            try {
-              // eslint-disable-next-line no-undef
-              return typeof Sanitizer !== "undefined";
-            } catch {
-              return false;
-            }
-          });
-          if (isSanitizerSupported) {
-            const mathML = await page.$eval(
-              "span.structTree span[aria-owns='p58R_mc13'] > math",
-              el => el?.innerHTML ?? ""
+          const mathML = await page.$eval(
+            "span.structTree span[aria-owns='p58R_mc13'] > math",
+            el => el?.innerHTML ?? ""
+          );
+          expect(mathML)
+            .withContext(`In ${browserName}`)
+            .toEqual(
+              ` <msqrt><msup><mi>x</mi><mn>2</mn></msup></msqrt> <mo>=</mo> <mrow intent="absolute-value($x)"><mo>|</mo><mi arg="x">x</mi><mo>|</mo></mrow> `
             );
-            expect(mathML)
-              .withContext(`In ${browserName}`)
-              .toEqual(
-                " <msqrt><msup><mi>x</mi><mn>2</mn></msup></msqrt> <mo>=</mo> <mrow><mo>|</mo><mi>x</mi><mo>|</mo></mrow> "
-              );
-          } else {
-            pending(`Sanitizer API (in ${browserName}) is not supported`);
-          }
+
+          // Check that the math corresponding element is hidden in the text
+          // layer.
+          const ariaHidden = await page.$eval("span#p58R_mc13", el =>
+            el.getAttribute("aria-hidden")
+          );
+          expect(ariaHidden).withContext(`In ${browserName}`).toEqual("true");
         })
       );
     });
@@ -350,7 +372,10 @@ describe("accessibility", () => {
     let pages;
 
     beforeEach(async () => {
-      pages = await loadAndWait("bug1997343.pdf", ".textLayer");
+      pages = await loadAndWait(
+        "bug1997343.pdf",
+        ".page[data-page-number='1'] .structTree"
+      );
     });
 
     afterEach(async () => {
@@ -360,27 +385,15 @@ describe("accessibility", () => {
     it("must check that the MathML is correctly inserted", async () => {
       await Promise.all(
         pages.map(async ([browserName, page]) => {
-          const isSanitizerSupported = await page.evaluate(() => {
-            try {
-              // eslint-disable-next-line no-undef
-              return typeof Sanitizer !== "undefined";
-            } catch {
-              return false;
-            }
-          });
-          if (isSanitizerSupported) {
-            const mathML = await page.$eval(
-              "span.structTree span[aria-owns='p21R_mc64']",
-              el => el?.innerHTML ?? ""
+          const mathML = await page.$eval(
+            "span.structTree span[aria-owns='p21R_mc64']",
+            el => el?.innerHTML ?? ""
+          );
+          expect(mathML)
+            .withContext(`In ${browserName}`)
+            .toEqual(
+              '<math display="block"> <msup> <mi>𝑛</mi> <mi>𝑝</mi> </msup> <mo lspace="0.278em" rspace="0.278em">=</mo> <mi>𝑛</mi> <mspace width="1.000em"></mspace> <mi> mod </mi> <mspace width="0.167em"></mspace> <mspace width="0.167em"></mspace> <mi>𝑝</mi> </math>'
             );
-            expect(mathML)
-              .withContext(`In ${browserName}`)
-              .toEqual(
-                '<math display="block"> <msup> <mi>𝑛</mi> <mi>𝑝</mi> </msup> <mo lspace="0.278em" rspace="0.278em">=</mo> <mi>𝑛</mi> <mspace width="1.000em"></mspace> <mi> mod </mi> <mspace width="0.167em"></mspace> <mspace width="0.167em"></mspace> <mi>𝑝</mi> </math>'
-              );
-          } else {
-            pending(`Sanitizer API (in ${browserName}) is not supported`);
-          }
         })
       );
     });
@@ -390,7 +403,7 @@ describe("accessibility", () => {
     let pages;
 
     beforeEach(async () => {
-      pages = await loadAndWait("bug1937438_mml_from_latex.pdf", ".textLayer");
+      pages = await loadAndWait("bug1937438_mml_from_latex.pdf", ".structTree");
     });
 
     afterEach(async () => {
@@ -407,8 +420,225 @@ describe("accessibility", () => {
           expect(mathML)
             .withContext(`In ${browserName}`)
             .toEqual(
-              `<mi aria-owns="p76R_mc16"></mi><mo aria-owns="p76R_mc17"></mo><msqrt><mrow><msup><mi aria-owns="p76R_mc18"></mi><mn aria-owns="p76R_mc19"></mn></msup><mo aria-owns="p76R_mc20"></mo><msup><mi aria-owns="p76R_mc21"></mi><mn aria-owns="p76R_mc22"></mn></msup></mrow></msqrt>`
+              `<mi aria-owns="p76R_mc16">𝑐</mi><mo aria-owns="p76R_mc17">=</mo><msqrt><mrow><msup><mi aria-owns="p76R_mc18">𝑎</mi><mn aria-owns="p76R_mc19">2</mn></msup><mo aria-owns="p76R_mc20">+</mo><msup><mi aria-owns="p76R_mc21">𝑏</mi><mn aria-owns="p76R_mc22">2</mn></msup></mrow></msqrt>`
             );
+          const ariaHidden = await page.$eval("span#p76R_mc16", el =>
+            el.getAttribute("aria-hidden")
+          );
+          expect(ariaHidden).withContext(`In ${browserName}`).toEqual("true");
+        })
+      );
+    });
+  });
+
+  describe("Artifacts must be aria-hidden", () => {
+    let pages;
+
+    beforeEach(async () => {
+      pages = await loadAndWait("bug1937438_mml_from_latex.pdf", ".textLayer");
+    });
+
+    afterEach(async () => {
+      await closePages(pages);
+    });
+
+    it("must check that some artifacts are aria-hidden", async () => {
+      await Promise.all(
+        pages.map(async ([browserName, page]) => {
+          const parentSquareRootHidden = await page.evaluate(() => {
+            for (const span of document.querySelectorAll(
+              ".textLayer span:not(.markedContent)"
+            )) {
+              if (span.textContent === "√") {
+                return span.parentElement.getAttribute("aria-hidden");
+              }
+            }
+            return false;
+          });
+          expect(parentSquareRootHidden)
+            .withContext(`In ${browserName}`)
+            .toEqual("true");
+        })
+      );
+    });
+  });
+
+  describe("No alt-text with MathML", () => {
+    let pages;
+
+    beforeEach(async () => {
+      pages = await loadAndWait("bug2004951.pdf", ".structTree");
+    });
+
+    afterEach(async () => {
+      await closePages(pages);
+    });
+
+    it("must check that there's no alt-text on the MathML node", async () => {
+      await Promise.all(
+        pages.map(async ([browserName, page]) => {
+          const ariaLabel = await page.$eval(
+            "span[aria-owns='p3R_mc2']",
+            el => el.getAttribute("aria-label") || ""
+          );
+          expect(ariaLabel).withContext(`In ${browserName}`).toEqual("");
+        })
+      );
+    });
+  });
+
+  describe("Text elements must be aria-hidden when there's MathML and annotations", () => {
+    let pages;
+
+    beforeEach(async () => {
+      pages = await loadAndWait("bug2009627.pdf", ".structTree");
+    });
+
+    afterEach(async () => {
+      await closePages(pages);
+    });
+
+    it("must check that the text in text layer is aria-hidden", async () => {
+      await Promise.all(
+        pages.map(async ([browserName, page]) => {
+          const ariaHidden = await page.evaluate(() =>
+            Array.from(
+              document.querySelectorAll(".structTree :has(> math)"),
+              el =>
+                document
+                  .getElementById(el.getAttribute("aria-owns"))
+                  .getAttribute("aria-hidden")
+            )
+          );
+          expect(ariaHidden)
+            .withContext(`In ${browserName}`)
+            .toEqual(["true", "true", "true"]);
+        })
+      );
+    });
+  });
+
+  describe("MathML in AF entry with struct tree children must not be duplicated", () => {
+    let pages;
+
+    beforeEach(async () => {
+      pages = await loadAndWait("bug2025674.pdf", ".structTree");
+    });
+
+    afterEach(async () => {
+      await closePages(pages);
+    });
+
+    it("must check that the MathML is not duplicated in the struct tree", async () => {
+      await Promise.all(
+        pages.map(async ([browserName, page]) => {
+          // The Formula node has both AF MathML and struct tree children.
+          // When AF MathML is present, children must not be walked to avoid
+          // rendering the math content twice in the accessibility tree.
+          const mathCount = await page.evaluate(
+            () => document.querySelectorAll(".structTree math").length
+          );
+          expect(mathCount).withContext(`In ${browserName}`).toBe(1);
+
+          // All text layer elements referenced by the formula subtree must
+          // be aria-hidden so screen readers don't read both the MathML and
+          // the underlying text content.
+          const allHidden = await page.evaluate(() => {
+            const ids = [];
+            for (const el of document.querySelectorAll(
+              ".structTree [aria-owns]"
+            )) {
+              if (el.closest("math")) {
+                ids.push(el.getAttribute("aria-owns"));
+              }
+            }
+            // Also collect ids from the formula span itself.
+            for (const el of document.querySelectorAll(
+              ".structTree span:has(> math)"
+            )) {
+              const owned = el.getAttribute("aria-owns");
+              if (owned) {
+                ids.push(owned);
+              }
+            }
+            return ids.every(
+              id =>
+                document.getElementById(id)?.getAttribute("aria-hidden") ===
+                "true"
+            );
+          });
+          expect(allHidden).withContext(`In ${browserName}`).toBeTrue();
+        })
+      );
+    });
+  });
+
+  describe("A TH in a TR itself in a TBody is rowheader", () => {
+    let pages;
+
+    beforeEach(async () => {
+      pages = await loadAndWait("bug2014080.pdf", ".structTree");
+    });
+
+    afterEach(async () => {
+      await closePages(pages);
+    });
+
+    it("must check that the table has the right structure", async () => {
+      await Promise.all(
+        pages.map(async ([browserName, page]) => {
+          let elementRole = await page.evaluate(() =>
+            Array.from(
+              document.querySelector(".structTree [role='table']").children,
+              child => child.getAttribute("role")
+            )
+          );
+
+          // THeader and TBody must be rowgroup.
+          expect(elementRole)
+            .withContext(`In ${browserName}`)
+            .toEqual(["rowgroup", "rowgroup"]);
+
+          elementRole = await page.evaluate(() =>
+            Array.from(
+              document.querySelector(
+                ".structTree [role='table'] > [role='rowgroup'] > [role='row']"
+              ).children,
+              child => child.getAttribute("role")
+            )
+          );
+
+          // THeader has 3 columnheader.
+          expect(elementRole)
+            .withContext(`In ${browserName}`)
+            .toEqual(["columnheader", "columnheader", "columnheader"]);
+
+          elementRole = await page.evaluate(() =>
+            Array.from(
+              document.querySelector(
+                ".structTree [role='table'] > [role='rowgroup']:nth-child(2)"
+              ).children,
+              child => child.getAttribute("role")
+            )
+          );
+
+          // TBody has 5 rows.
+          expect(elementRole)
+            .withContext(`In ${browserName}`)
+            .toEqual(["row", "row", "row", "row", "row"]);
+
+          elementRole = await page.evaluate(() =>
+            Array.from(
+              document.querySelector(
+                ".structTree [role='table'] > [role='rowgroup']:nth-child(2) > [role='row']:first-child"
+              ).children,
+              child => child.getAttribute("role")
+            )
+          );
+          // First row has a rowheader and 2 cells.
+          expect(elementRole)
+            .withContext(`In ${browserName}`)
+            .toEqual(["rowheader", "cell", "cell"]);
         })
       );
     });
